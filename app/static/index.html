@@ -1,0 +1,181 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Booking API — Мини-UI</title>
+  <style>
+    body { font-family: system-ui, sans-serif; max-width: 900px; margin: 2rem auto; padding: 0 1rem; }
+    .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 1.5rem; }
+    .card { border: 1px solid #ddd; border-radius: 8px; padding: 1rem; }
+    label { display: block; margin-top: 0.5rem; font-size: 0.9rem; }
+    input, select, button { width: 100%; padding: 0.5rem; margin-top: 0.25rem; box-sizing: border-box; }
+    button { cursor: pointer; margin-top: 0.75rem; }
+    .slot { display: inline-block; margin: 0.25rem; padding: 0.35rem 0.6rem; border: 1px solid #888; border-radius: 6px; cursor: pointer; }
+    .booking { border-bottom: 1px solid #eee; padding: 0.5rem 0; display: flex; justify-content: space-between; gap: 0.5rem; }
+    .msg { margin: 0.75rem 0; padding: 0.6rem; border-radius: 6px; background: #f4f4f4; }
+    @media (max-width: 700px) { .grid { grid-template-columns: 1fr; } }
+  </style>
+</head>
+<body>
+  <h1>Booking API</h1>
+  <div id="msg" class="msg" hidden></div>
+
+  <div class="grid">
+    <section class="card">
+      <h2>Создать ресурс</h2>
+      <form id="resourceForm">
+        <label>Название <input name="name" required placeholder="Переговорка A" /></label>
+        <label>Описание <input name="description" placeholder="6 мест, TV" /></label>
+        <button type="submit">Добавить</button>
+      </form>
+    </section>
+
+    <section class="card">
+      <h2>Создать бронь</h2>
+      <form id="bookingForm">
+        <label>Ресурс <select name="resource_id" id="resourceSelect" required></select></label>
+        <label>Имя <input name="user_name" required placeholder="Иван" /></label>
+        <label>Начало (UTC) <input name="start_time" type="datetime-local" required /></label>
+        <label>Конец (UTC) <input name="end_time" type="datetime-local" required /></label>
+        <button type="submit">Забронировать</button>
+      </form>
+    </section>
+  </div>
+
+  <section class="card" style="margin-top: 1.5rem;">
+    <h2>Свободные слоты</h2>
+    <label style="max-width: 220px;">Дата <input id="dateInput" type="date" /></label>
+    <div id="slots" style="margin-top: 0.5rem;"></div>
+  </section>
+
+  <section class="card" style="margin-top: 1.5rem;">
+    <h2>Бронирования</h2>
+    <div id="bookings"></div>
+  </section>
+
+  <script>
+    const API = "/api/v1";
+    const msg = document.getElementById("msg");
+    const showMsg = (text, err = false) => {
+      msg.hidden = false;
+      msg.textContent = text;
+      msg.style.background = err ? "#fde8e8" : "#e8f5e9";
+    };
+
+    const toIsoUtc = (val) => new Date(val + ":00Z").toISOString();
+
+    async function api(path, opts = {}) {
+      const res = await fetch(API + path, {
+        headers: { "Content-Type": "application/json" },
+        ...opts,
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+      return data;
+    }
+
+    async function loadResources() {
+      const list = await api("/resources");
+      const sel = document.getElementById("resourceSelect");
+      const prev = sel.value;
+      sel.innerHTML = list.map(r => `<option value="${r.id}">${r.name} (#${r.id})</option>`).join("");
+      if (prev) sel.value = prev;
+      return list;
+    }
+
+    async function loadSlots() {
+      const rid = document.getElementById("resourceSelect").value;
+      const date = document.getElementById("dateInput").value;
+      const box = document.getElementById("slots");
+      if (!rid || !date) return (box.innerHTML = "");
+      const data = await api(`/resources/${rid}/availability?date=${date}`);
+      box.innerHTML = data.slots.length
+        ? data.slots.map(s => {
+            const a = s.start_time.slice(11, 16);
+            const b = s.end_time.slice(11, 16);
+            return `<span class="slot" data-start="${s.start_time.slice(0, 16)}" data-end="${s.end_time.slice(0, 16)}">${a}–${b}</span>`;
+          }).join("")
+        : "Нет свободных слотов";
+    }
+
+    async function loadBookings() {
+      const rid = document.getElementById("resourceSelect").value;
+      const q = rid ? `?resource_id=${rid}` : "";
+      const list = await api(`/bookings${q}`);
+      document.getElementById("bookings").innerHTML = list.length
+        ? list.map(b => `
+            <div class="booking">
+              <div>
+                <strong>#${b.id}</strong> ${b.user_name} —
+                ${b.start_time.slice(0, 16).replace("T", " ")} → ${b.end_time.slice(11, 16)}
+                [${b.status}]
+              </div>
+              ${b.status !== "cancelled" ? `<button style="width:auto" onclick="cancelBooking(${b.id})">Отменить</button>` : ""}
+            </div>
+          `).join("")
+        : "Броней пока нет";
+    }
+
+    window.cancelBooking = async (id) => {
+      try {
+        await api(`/bookings/${id}/cancel`, { method: "PATCH" });
+        showMsg(`Бронь #${id} отменена`);
+        await Promise.all([loadSlots(), loadBookings()]);
+      } catch (e) { showMsg(e.message, true); }
+    };
+
+    document.getElementById("resourceForm").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const fd = new FormData(e.target);
+      try {
+        await api("/resources", { method: "POST", body: JSON.stringify(Object.fromEntries(fd)) });
+        e.target.reset();
+        showMsg("Ресурс создан");
+        await loadResources();
+        await Promise.all([loadSlots(), loadBookings()]);
+      } catch (e) { showMsg(e.message, true); }
+    });
+
+    document.getElementById("bookingForm").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const fd = new FormData(e.target);
+      try {
+        await api("/bookings", {
+          method: "POST",
+          body: JSON.stringify({
+            resource_id: Number(fd.get("resource_id")),
+            user_name: fd.get("user_name"),
+            start_time: toIsoUtc(fd.get("start_time")),
+            end_time: toIsoUtc(fd.get("end_time")),
+          }),
+        });
+        showMsg("Бронь создана");
+        await Promise.all([loadSlots(), loadBookings()]);
+      } catch (e) { showMsg(e.message, true); }
+    });
+
+    document.getElementById("slots").addEventListener("click", (e) => {
+      const el = e.target.closest(".slot");
+      if (!el) return;
+      document.querySelector('[name="start_time"]').value = el.dataset.start;
+      document.querySelector('[name="end_time"]').value = el.dataset.end;
+    });
+
+    document.getElementById("resourceSelect").addEventListener("change", () => Promise.all([loadSlots(), loadBookings()]));
+    document.getElementById("dateInput").addEventListener("change", loadSlots);
+
+    const today = new Date().toISOString().slice(0, 10);
+    document.getElementById("dateInput").value = today;
+    document.querySelector('[name="start_time"]').value = `${today}T09:00`;
+    document.querySelector('[name="end_time"]').value = `${today}T10:00`;
+
+    (async () => {
+      try {
+        await loadResources();
+        await Promise.all([loadSlots(), loadBookings()]);
+      } catch (e) { showMsg(e.message, true); }
+    })();
+  </script>
+</body>
+</html>
