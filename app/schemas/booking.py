@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import datetime, date
 
 from pydantic import BaseModel, ConfigDict, model_validator
 
@@ -38,3 +38,13 @@ class BookingResponse(BaseModel):
     status: BookingStatus
     created_at: datetime
     model_config = ConfigDict(from_attributes=True)
+
+class TimeSlot(BaseModel):
+    start_time: datetime
+    end_time: datetime
+
+
+class AvailabilityResponse(BaseModel):
+    resource_id: int
+    date: date
+    slots: list[TimeSlot]
